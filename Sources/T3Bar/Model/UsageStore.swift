@@ -30,6 +30,7 @@ final class UsageStore {
     private var sources: [HubSource] = []
     private let client = T3Client()
     private let router = RouterUsage()
+    private let antigravity = AntigravityUsage()
     private var clock: Timer?
 
     /// The default initializer connects to the local server. Tests pass an
@@ -41,6 +42,7 @@ final class UsageStore {
         client.onEvent = { [weak self] event in self?.apply(event) }
         client.onRefreshFinished = { [weak self] in self?.isRefreshing = false }
         router.onChange = { [weak self] in self?.rebuild() }
+        antigravity.onChange = { [weak self] in self?.rebuild() }
     }
 
     /// Multiple views (menu bar, popover) can listen at once; the token removes it.
@@ -54,6 +56,7 @@ final class UsageStore {
     func start() {
         client.start()
         router.start()
+        antigravity.start()
         // Pace and session/weekly interplay depend on the time, so recompute now and then.
         let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.rebuild() }
@@ -65,6 +68,7 @@ final class UsageStore {
 
     func refresh() {
         router.fetch()
+        antigravity.fetch()
         guard connection == .live else {
             client.reconnect()
             return
@@ -125,7 +129,33 @@ final class UsageStore {
     }
 
     private func rebuild() {
-        let next = Aggregator.groups(providers: providers + [router.status].compactMap { $0 }, sources: sources, now: Date())
+        let (list, hubs) = Self.overridingAntigravity(providers, sources, with: antigravity.limits)
+        let next = Aggregator.groups(providers: list + [router.status].compactMap { $0 }, sources: hubs, now: Date())
         if next != groups { groups = next }
+    }
+
+    /// The `agy` CLI's reading replaces whatever T3 Code reports for Antigravity:
+    /// one account, keeping T3 Code's name, plan and color when it has them.
+    static func overridingAntigravity(_ providers: [ProviderStatus], _ sources: [HubSource],
+                                      with limits: UsageLimits?) -> ([ProviderStatus], [HubSource]) {
+        guard let limits else { return (providers, sources) }
+        let driver = "antigravity"
+        let known = providers.first { $0.driver == driver && $0.enabled } ?? providers.first { $0.driver == driver }
+        var status = known ?? ProviderStatus(instanceId: driver, driver: driver, displayName: nil, enabled: true,
+                                             installed: true, status: "ready", email: nil, plan: nil,
+                                             workspaceId: nil, accentColor: nil, limits: nil)
+        status.enabled = true
+        status.installed = true
+        status.status = "ready"
+        status.limits = limits
+        var list = providers.filter { $0.driver != driver }
+        let at = providers.firstIndex { $0.driver == driver }.map { i in providers[..<i].filter { $0.driver != driver }.count }
+        list.insert(status, at: at ?? list.count)
+        let hubs = sources.map { s -> HubSource in
+            var s = s
+            s.accounts.removeAll { $0.driver == driver }
+            return s
+        }
+        return (list, hubs)
     }
 }

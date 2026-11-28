@@ -196,3 +196,44 @@ final class RouterUsageTests: XCTestCase {
         XCTAssertEqual(groups.first?.notice, "枠なし")
     }
 }
+
+@MainActor
+final class AntigravityUsageTests: XCTestCase {
+    private let json = #"{"conversation_id":"","status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.3568,"reset_time":"2026-12-03T12:57:13Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":1,"reset_time":"2026-11-29T04:33:46Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},{"id":"3p-5h","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}"#
+
+    func testDecodesTheCliOutput() throws {
+        let limits = try XCTUnwrap(AntigravityUsage.decode(Data(json.utf8), now: Date()))
+        let byId = Dictionary(uniqueKeysWithValues: limits.windows.map { ($0.id, $0) })
+        XCTAssertEqual(byId["gemini-weekly"]?.label, "Gemini · Weekly")
+        XCTAssertEqual(byId["gemini-weekly"]?.kind, .weekly)
+        XCTAssertEqual(byId["gemini-weekly"]?.usedPercent ?? 0, 64.32, accuracy: 0.01)
+        XCTAssertEqual(byId["gemini-5h"]?.kind, .session)
+        XCTAssertEqual(byId["3p-5h"]?.label, "Claude & GPT · 5-hour")
+        XCTAssertNil(byId["3p-weekly"]?.resetsAt) // the epoch means "never used"
+    }
+
+    func testReplacesT3CodesAntigravityNumbers() throws {
+        let cli = try XCTUnwrap(AntigravityUsage.decode(Data(json.utf8), now: Date()))
+        let stale = UsageLimits(checkedAt: Date(), windows: [
+            LimitWindow(id: "gemini-weekly", kind: .weekly, label: "Gemini · Weekly", usedPercent: 2, resetsAt: nil, durationMins: nil),
+        ])
+        let t3 = ProviderStatus(instanceId: "agy", driver: "antigravity", displayName: "Antigravity", enabled: true,
+                                installed: true, status: "ready", email: "a@b.c", plan: nil, workspaceId: nil,
+                                accentColor: nil, limits: stale)
+        let other = ProviderStatus(instanceId: "c", driver: "codex", displayName: nil, enabled: true, installed: true,
+                                   status: "ready", email: nil, plan: nil, workspaceId: nil, accentColor: nil, limits: nil)
+        let hub = HubSource(id: "h", label: "h", accounts: [HubAccount(id: "x", driver: "antigravity", limits: stale)], error: nil)
+        let (list, hubs) = UsageStore.overridingAntigravity([t3, other], [hub], with: cli)
+        XCTAssertEqual(list.map(\.driver), ["antigravity", "codex"])
+        XCTAssertEqual(list[0].limits, cli)
+        XCTAssertTrue(hubs[0].accounts.isEmpty)
+        let group = try XCTUnwrap(Aggregator.groups(providers: list, sources: hubs, now: Date()).first)
+        XCTAssertEqual(group.name, "Antigravity")
+        XCTAssertEqual(group.windows.first { $0.id.hasSuffix("gemini-weekly") }?.remainingPercent, 36)
+    }
+
+    func testWithoutTheCliT3CodesNumbersStay() {
+        let (list, _) = UsageStore.overridingAntigravity([], [], with: nil)
+        XCTAssertTrue(list.isEmpty)
+    }
+}
