@@ -29,6 +29,7 @@ final class UsageStore {
     private var providers: [ProviderStatus] = []
     private var sources: [HubSource] = []
     private let client = T3Client()
+    private let router = RouterUsage()
     private var clock: Timer?
 
     /// The default initializer connects to the local server. Tests pass an
@@ -39,6 +40,7 @@ final class UsageStore {
         client.onState = { [weak self] state in self?.apply(state) }
         client.onEvent = { [weak self] event in self?.apply(event) }
         client.onRefreshFinished = { [weak self] in self?.isRefreshing = false }
+        router.onChange = { [weak self] in self?.rebuild() }
     }
 
     /// Multiple views (menu bar, popover) can listen at once; the token removes it.
@@ -51,6 +53,7 @@ final class UsageStore {
 
     func start() {
         client.start()
+        router.start()
         // Pace and session/weekly interplay depend on the time, so recompute now and then.
         let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.rebuild() }
@@ -61,6 +64,7 @@ final class UsageStore {
     }
 
     func refresh() {
+        router.fetch()
         guard connection == .live else {
             client.reconnect()
             return
@@ -121,7 +125,7 @@ final class UsageStore {
     }
 
     private func rebuild() {
-        let next = Aggregator.groups(providers: providers, sources: sources, now: Date())
+        let next = Aggregator.groups(providers: providers + [router.status].compactMap { $0 }, sources: sources, now: Date())
         if next != groups { groups = next }
     }
 }

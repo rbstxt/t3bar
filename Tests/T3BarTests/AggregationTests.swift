@@ -176,3 +176,23 @@ final class AggregationTests: XCTestCase {
         XCTAssertNotNil(p.limits?.windows[0].resetsAt)
     }
 }
+
+@MainActor
+final class RouterUsageTests: XCTestCase {
+    func testDecodesRouterUsageIntoAGroup() throws {
+        let json = #"{"model":"m","provider":{"id":"mistral","name":"Mistral（Vibe 枠）"},"usageLimits":{"checkedAt":"2026-11-28T22:30:31.290Z","windows":[{"id":"vibe","kind":"monthly","label":"Vibe & Studio（月間）","usedPercent":37.8,"resetsAt":"2026-12-01T00:00:00Z","windowDurationMins":43200}]}}"#
+        let status = try XCTUnwrap(RouterUsage.decode(Data(json.utf8)))
+        let groups = Aggregator.groups(providers: [status], sources: [], now: Date(timeIntervalSince1970: 1_796_000_000))
+        XCTAssertEqual(groups.count, 1)
+        XCTAssertEqual(groups[0].name, "1zrouter")
+        XCTAssertEqual(groups[0].plan, "Mistral（Vibe 枠）")
+        XCTAssertEqual(groups[0].windows.first?.remainingPercent, 62)
+    }
+
+    func testPayAsYouGoShowsANotice() throws {
+        let json = #"{"model":"m","provider":{"id":"x","name":"X"},"usageLimits":{"checkedAt":"2026-11-28T22:30:31.290Z","windows":[],"unavailable":{"reason":"unsupported","message":"枠なし"}}}"#
+        let status = try XCTUnwrap(RouterUsage.decode(Data(json.utf8)))
+        let groups = Aggregator.groups(providers: [status], sources: [], now: Date())
+        XCTAssertEqual(groups.first?.notice, "枠なし")
+    }
+}
